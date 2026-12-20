@@ -170,8 +170,11 @@ jobs:
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           # Booting takes minutes on the runner: start it now, wait for it later.
           xcrun simctl boot "$DEVICE"
-      - *flutter
-      - *flutter-path
+      # Not the Flutter cache: the macOS runners fetch it at a few MB a second, slower than a clone.
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git ~/flutter
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
       - name: Xcode's build
         # Xcode keeps the Swift packages it fetched and what it compiled in DerivedData: restored, the
         # build compiles only what changed. Saved under each commit, restored from the latest.

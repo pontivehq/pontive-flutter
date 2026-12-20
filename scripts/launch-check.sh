@@ -33,17 +33,23 @@ android)
 ios)
   device="${2:?simulator udid}"
   app=com.pontive.pontiveFlutterExample
+  log=$(mktemp)
   xcrun simctl install "$device" example/build/ios/iphonesimulator/Runner.app
+  # The app's log as it is written: `log show` takes half a minute a call on the runners.
+  xcrun simctl spawn "$device" log stream --style compact --predicate 'process == "Runner"' > "$log" 2>&1 &
+  stream=$!
+  trap 'kill $stream 2>/dev/null || true' EXIT
+  sleep 2
   xcrun simctl launch --terminate-running-process "$device" "$app" > /dev/null
-  until xcrun simctl spawn "$device" log show --last 2m --style compact --predicate 'process == "Runner"' 2>/dev/null | grep -qF "$want"; do
+  until grep -qF "$want" "$log"; do
     if [ $SECONDS -ge $deadline ]; then
       echo "::error::No '$want' within a minute of launch"
-      xcrun simctl spawn "$device" log show --last 2m --style compact --predicate 'process == "Runner"' 2>/dev/null | tail -60
+      tail -60 "$log"
       exit 1
     fi
-    sleep 3
+    sleep 1
   done
-  xcrun simctl spawn "$device" log show --last 2m --style compact --predicate 'process == "Runner"' 2>/dev/null | grep -F 'pontive:' || true
+  grep -F 'pontive:' "$log" || true
   xcrun simctl uninstall "$device" "$app"
   ;;
 *)
