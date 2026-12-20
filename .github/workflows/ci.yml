@@ -67,7 +67,8 @@ jobs:
           echo "Flutter $version"
           git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - run: flutter pub get
+      # The package alone: the example is built with the current Flutter.
+      - run: flutter pub get --no-example
       - run: flutter analyze lib test
       - run: flutter test
 
