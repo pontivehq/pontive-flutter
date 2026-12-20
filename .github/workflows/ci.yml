@@ -166,12 +166,27 @@ jobs:
           flutter build ios --simulator --debug
           # No CocoaPods anywhere: the plugin, and pontive-swift with it, went through Swift Package Manager (D14).
           test ! -e ios/Podfile && test ! -e ios/Pods
+      - name: Wait for the simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$DEVICE" -b
+      # A run passes in about two minutes, but the runner's simulator now and then hangs
+      # installing or launching the app: a hung run is stopped and tried once more, verbose.
       - name: Integration tests on the simulator
+        id: ios_test
         working-directory: example
-        timeout-minutes: 20
+        timeout-minutes: 8
+        continue-on-error: true
+        run: flutter test integration_test -d "$DEVICE"
+      - name: Integration tests on the simulator, again
+        if: steps.ios_test.outcome == 'failure'
+        working-directory: example
+        timeout-minutes: 10
         run: |
+          xcrun simctl shutdown "$DEVICE" || true
+          xcrun simctl boot "$DEVICE"
           xcrun simctl bootstatus "$DEVICE" -b
-          flutter test integration_test -d "$DEVICE"
+          flutter test integration_test -d "$DEVICE" --verbose > test.log 2>&1 || { tail -150 test.log; exit 1; }
+          grep -E '✅|❌|tests? passed' test.log
 
   check:
     if: always()
