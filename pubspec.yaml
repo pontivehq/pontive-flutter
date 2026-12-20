@@ -1,6 +1,6 @@
 name: pontive_flutter
 description: "Pontive sign-in for Flutter apps: the hosted sign-in page in the system browser, over the Pontive Swift and Android SDKs."
-version: 0.1.0 # x-release-please-version
+version: 0.1.0
 homepage: https://pontive.com/docs/quickstart/flutter
 repository: https://github.com/pontivehq/pontive-flutter
 issue_tracker: https://github.com/pontivehq/pontive-flutter/issues
