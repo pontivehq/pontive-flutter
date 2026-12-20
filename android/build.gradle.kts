@@ -29,7 +29,8 @@ android {
     namespace = "com.pontive.flutter"
 
     // pontive-android is built against API 37.
-    compileSdk = 37
+    // Flutter's default, so an app made by flutter create builds as it is.
+    compileSdk = 36
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -75,6 +76,6 @@ kotlin {
 
 dependencies {
     // pontive-spec 64 D15: the plugin is a thin layer over the Android SDK.
-    implementation("com.pontive.android:pontive:0.1.0")
+    implementation("com.pontive.android:pontive:0.1.1")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
 }

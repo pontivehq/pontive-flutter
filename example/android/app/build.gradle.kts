@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.pontive.pontive_flutter_example"
-    compileSdk = 37
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
