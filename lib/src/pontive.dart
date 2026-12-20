@@ -1,7 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:meta/meta.dart';
 
 import 'configuration.dart';
 import 'errors.dart';
@@ -38,13 +38,30 @@ class Pontive {
         ),
       ),
     );
-    // A configuration the platform refused leaves the state loading; each call throws why.
-    _configured.then((_) {
-      _subscription = _api.authState().listen((message) {
-        final user = message.user;
-        _update(user == null ? const SignedOut() : SignedIn(user.toUser()));
-      });
-    }, onError: (Object _) {});
+    // A configuration that failed leaves the state loading, and each call throws why. It is
+    // also reported, since an app that only watches the state would otherwise wait in silence.
+    _configured.then(
+      (_) {
+        _subscription = _api.authState().listen((message) {
+          final user = message.user;
+          _update(user == null ? const SignedOut() : SignedIn(user.toUser()));
+        });
+      },
+      onError: (Object error, StackTrace stack) => FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'pontive_flutter',
+          context: ErrorDescription('while making Pontive'),
+          informationCollector: () => [
+            ErrorHint(
+              'Made before runApp? Call WidgetsFlutterBinding.ensureInitialized() first: '
+              'Pontive calls the platform as it is made.',
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   final PontiveConfiguration configuration;

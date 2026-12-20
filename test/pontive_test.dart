@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pontive_flutter/pontive_flutter.dart';
@@ -152,13 +153,23 @@ void main() {
     expect((issuer.expected, issuer.received), ('a', null));
   });
 
-  test('a configuration the platform refuses throws from every call, and the state stays loading', () async {
-    host.configureError = PlatformException(code: 'configuration', message: 'The issuer is not a URL: x');
-    final pontive = Pontive.withApi(config(issuer: 'x'), host);
-    await expectLater(pontive.user(), throwsA(isA<ConfigurationException>()));
-    await expectLater(pontive.signIn(), throwsA(isA<ConfigurationException>()));
-    expect(pontive.currentState, const AuthLoading());
-  });
+  test(
+    'a configuration the platform refuses throws from every call, keeps the state loading, and is reported',
+    () async {
+      final reported = <FlutterErrorDetails>[];
+      final previous = FlutterError.onError;
+      FlutterError.onError = reported.add;
+      addTearDown(() => FlutterError.onError = previous);
+
+      host.configureError = PlatformException(code: 'configuration', message: 'The issuer is not a URL: x');
+      final pontive = Pontive.withApi(config(issuer: 'x'), host);
+      await expectLater(pontive.user(), throwsA(isA<ConfigurationException>()));
+      await expectLater(pontive.signIn(), throwsA(isA<ConfigurationException>()));
+      expect(pontive.currentState, const AuthLoading());
+      expect(reported.single.library, 'pontive_flutter');
+      expect(reported.single.exception, isA<ConfigurationException>());
+    },
+  );
 
   test('signing out says so at once', () async {
     final pontive = Pontive.withApi(config(), host);
