@@ -1,0 +1,48 @@
+name: ci
+
+# The spike for pontive-spec 64 D14: the plugin's Package.swift takes
+# pontive-swift by URL, and the example's integration test calls it on an iOS
+# simulator. GitHub-owned actions only: Flutter is cloned at its stable tag.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Toolchain
+        run: |
+          flutter --version
+          xcodebuild -version
+          flutter config --list | grep -i swift || true
+      - name: Integration test on an iOS simulator
+        working-directory: example
+        run: |
+          DEVICE=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$DEVICE"
+          flutter pub get
+          flutter test integration_test -d "$DEVICE"
+          # No CocoaPods anywhere: the plugin and the app went through Swift Package Manager.
+          test ! -e ios/Podfile && test ! -e ios/Pods
