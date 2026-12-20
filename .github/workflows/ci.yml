@@ -33,8 +33,18 @@ jobs:
           flutter --version
           xcodebuild -version
           flutter config --list | grep -i swift || true
+      - name: Build for the iOS simulator
+        working-directory: example
+        timeout-minutes: 20
+        run: |
+          flutter pub get
+          flutter build ios --simulator --debug --verbose 2>&1 | tee build.log | grep -E 'pontive-swift|Resolv|Fetching|Swift Package|CocoaPods|error:|Built ' || true
+          test "${PIPESTATUS[0]}" = 0
+          # No CocoaPods anywhere: the plugin and the app went through Swift Package Manager.
+          test ! -e ios/Podfile && test ! -e ios/Pods
       - name: Integration test on an iOS simulator
         working-directory: example
+        timeout-minutes: 15
         run: |
           DEVICE=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -42,7 +52,10 @@ jobs:
           print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
                      for d in ds if d["name"].startswith("iPhone")))')
           xcrun simctl boot "$DEVICE"
-          flutter pub get
-          flutter test integration_test -d "$DEVICE"
-          # No CocoaPods anywhere: the plugin and the app went through Swift Package Manager.
-          test ! -e ios/Podfile && test ! -e ios/Pods
+          xcrun simctl bootstatus "$DEVICE" -b
+          flutter test integration_test -d "$DEVICE" --verbose 2>&1 | tail -60
+          test "${PIPESTATUS[0]}" = 0
+      - name: The build's log
+        if: failure()
+        working-directory: example
+        run: tail -150 build.log || true
