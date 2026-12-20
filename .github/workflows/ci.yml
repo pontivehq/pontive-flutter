@@ -1,11 +1,14 @@
 name: ci
 
-# The Dart side (format, analysis, unit tests, the generated channels up to
-# date, a publish dry run), then the plugin on each platform's device: the
-# example's integration tests on an Android emulator and an iOS simulator, and
-# the oldest Flutter the package allows. `check` is the one status the main
-# branch requires. GitHub-owned actions only: Flutter is cloned at its tag, and
-# the emulator is set up with the SDK's own tools.
+# Every push and pull request, in about the time the iOS build takes: the Dart
+# side (format, analysis, unit tests, the generated channels up to date, a
+# publish dry run), the oldest Flutter the package allows, and the example built
+# for each platform and launched on an Android emulator and an iOS simulator,
+# where it must report itself signed out (scripts/launch-check.sh): the plugin
+# reaching the native SDK and back. The integration tests run nightly
+# (device.yml): `flutter test`'s connection to the app hangs now and then on
+# these runners. `check` is the one status the main branch requires.
+# GitHub-owned actions only: Flutter is cloned at its tag and cached.
 
 on:
   push:
@@ -16,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   FLUTTER_VERSION: 3.50.3
   REDIRECT: com.pontive.pontiveflutterexample://auth
@@ -23,15 +30,25 @@ env:
 jobs:
   dart:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Flutter
+      - &flutter
+        name: Flutter
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/flutter
+            ~/.pub-cache
+          key: flutter-${{ runner.os }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.yaml', 'example/pubspec.yaml') }}
+          restore-keys: flutter-${{ runner.os }}-${{ env.FLUTTER_VERSION }}-
+      - &flutter-path
+        name: Flutter on the PATH
         run: |
-          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          [ -x ~/flutter/bin/flutter ] || git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git ~/flutter
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
       - name: Format
         run: dart format --line-length 120 --set-exit-if-changed lib/src/configuration.dart lib/src/errors.dart lib/src/models.dart lib/src/pontive.dart lib/src/version.dart lib/pontive_flutter.dart test example/lib example/integration_test
@@ -56,7 +73,7 @@ jobs:
   # The oldest Flutter the package says it supports: Swift Package Manager's default (D14).
   oldest:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +91,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       IMAGE: system-images;android-36;google_apis;x86_64
     steps:
@@ -85,67 +102,63 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Flutter
-        run: |
-          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Build the example
-        working-directory: example
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          flutter pub get
-          # The plugin repositories now and then fail a download: retry the build.
-          for attempt in 1 2 3; do flutter build apk --debug && break; [ $attempt = 3 ] && exit 1; sleep 20; done
-      - name: The redirect activity takes the app's scheme
-        run: python3 scripts/check-android-manifest.py "$REDIRECT"
+      - *flutter
+      - *flutter-path
+      - name: Gradle's caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/build.gradle.kts', 'example/android/**/*.gradle.kts', 'example/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
       - name: Start an emulator
+        # Started first: it boots while the example builds.
         run: |
           # Let the runner use KVM.
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$SDK/sdkmanager" --licenses > /dev/null
           "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           # One AVD folder for avdmanager and the emulator, which otherwise disagree on the runner.
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/avdmanager" create avd --name ci --package "$IMAGE" --device pixel_6
-          ADB="$ANDROID_HOME/platform-tools/adb"
-          # Start adb first: it makes the host's adb key, which the emulator copies in as it
-          # launches. Started after, the device can boot without it and refuse adb as unauthorized.
-          "$ADB" start-server
+          # adb first: it makes the host's key, which the emulator copies in as it launches.
+          "$ANDROID_HOME/platform-tools/adb" start-server
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
-          booted() {
-            timeout 300 "$ADB" wait-for-device &&
-            timeout 600 bash -c "until [ \"\$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 5; done"
-          }
-          if ! booted; then
+      - name: Build the example
+        working-directory: example
+        run: |
+          printf '{"PONTIVE_ISSUER":"https://127.0.0.1:9","PONTIVE_CLIENT_ID":"app_ci","PONTIVE_REDIRECT_URI":"%s"}\n' "$REDIRECT" > pontive.json
+          flutter pub get
+          # The plugin repositories now and then fail a download: retry the build.
+          for attempt in 1 2 3; do flutter build apk --debug --dart-define-from-file=pontive.json && break; [ $attempt = 3 ] && exit 1; sleep 20; done
+      - name: The redirect activity takes the app's scheme
+        run: python3 scripts/check-android-manifest.py "$REDIRECT"
+      - name: Wait for the emulator
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          if ! { timeout 300 "$ADB" wait-for-device &&
+                 timeout 600 bash -c "until [ \"\$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 5; done"; }; then
             echo "::error::The emulator did not boot"
             cat emulator.log
             exit 1
           fi
-      - name: Integration tests on the emulator
-        working-directory: example
-        timeout-minutes: 15
-        run: flutter test integration_test -d emulator-5554
-      - name: Emulator and device logs
-        if: failure()
-        run: |
-          tail -50 emulator.log || true
-          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d 2>/dev/null | grep -E 'flutter|AndroidRuntime|pontive' | tail -80 || true
+      - name: Launch it on the emulator
+        timeout-minutes: 5
+        run: scripts/launch-check.sh android
 
   ios:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Flutter
-        run: |
-          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Boot a simulator
         run: |
           # The runner's simulators change with its image: take the first available iPhone.
@@ -157,36 +170,28 @@ jobs:
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           # Booting takes minutes on the runner: start it now, wait for it later.
           xcrun simctl boot "$DEVICE"
+      - *flutter
+      - *flutter-path
+      - name: Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ hashFiles('ios/pontive_flutter/Package.swift') }}
+          restore-keys: swiftpm-
       - name: Build for the simulator
         working-directory: example
         timeout-minutes: 20
         run: |
-          xcodebuild -version
+          printf '{"PONTIVE_ISSUER":"https://127.0.0.1:9","PONTIVE_CLIENT_ID":"app_ci","PONTIVE_REDIRECT_URI":"%s"}\n' "$REDIRECT" > pontive.json
           flutter pub get
-          flutter build ios --simulator --debug
+          flutter build ios --simulator --debug --dart-define-from-file=pontive.json
           # No CocoaPods anywhere: the plugin, and pontive-swift with it, went through Swift Package Manager (D14).
           test ! -e ios/Podfile && test ! -e ios/Pods
-      - name: Wait for the simulator
-        timeout-minutes: 10
-        run: xcrun simctl bootstatus "$DEVICE" -b
-      # A run passes in about two minutes, but the runner's simulator now and then hangs
-      # installing or launching the app: a hung run is stopped and tried once more, verbose.
-      - name: Integration tests on the simulator
-        id: ios_test
-        working-directory: example
-        timeout-minutes: 8
-        continue-on-error: true
-        run: flutter test integration_test -d "$DEVICE"
-      - name: Integration tests on the simulator, again
-        if: steps.ios_test.outcome == 'failure'
-        working-directory: example
+      - name: Launch it on the simulator
         timeout-minutes: 10
         run: |
-          xcrun simctl shutdown "$DEVICE" || true
-          xcrun simctl boot "$DEVICE"
           xcrun simctl bootstatus "$DEVICE" -b
-          flutter test integration_test -d "$DEVICE" --verbose > test.log 2>&1 || { tail -150 test.log; exit 1; }
-          grep -E '✅|❌|tests? passed' test.log
+          scripts/launch-check.sh ios "$DEVICE"
 
   check:
     if: always()

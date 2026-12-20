@@ -5,11 +5,17 @@ import 'package:pontive_flutter/pontive_flutter.dart';
 /// `flutter run --dart-define-from-file=pontive.json`.
 final pontive = Pontive.fromEnvironment();
 
-void main() => runApp(
-  const MaterialApp(
-    home: Scaffold(body: SafeArea(child: Account())),
-  ),
-);
+void main() {
+  // Pontive calls the platform as it is made: before runApp, the binding must be there first.
+  WidgetsFlutterBinding.ensureInitialized();
+  // Each change of who is signed in, in the console: `pontive: SignedOut()`.
+  pontive.state.listen((state) => debugPrint('pontive: $state'));
+  runApp(
+    const MaterialApp(
+      home: Scaffold(body: SafeArea(child: Account())),
+    ),
+  );
+}
 
 /// Sign in, sign up, and show who is signed in.
 class Account extends StatefulWidget {

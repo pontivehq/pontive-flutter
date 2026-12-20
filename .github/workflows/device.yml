@@ -1,0 +1,141 @@
+name: device
+
+# The example's integration tests, on an Android emulator and an iOS simulator:
+# a new install is signed out with no credentials, and a sign-in reaches the
+# native SDK and fails as a NetworkException against an issuer that does not
+# answer. Nightly and on demand, not on every push: `flutter test`'s connection
+# to the app hangs now and then on these runners, so a hung run is stopped and
+# tried once more. Every push has ci.yml's launch check instead.
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Build the example
+        working-directory: example
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          flutter pub get
+          # The plugin repositories now and then fail a download: retry the build.
+          for attempt in 1 2 3; do flutter build apk --debug && break; [ $attempt = 3 ] && exit 1; sleep 20; done
+      - name: Start an emulator
+        run: |
+          # Let the runner use KVM.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          # One AVD folder for avdmanager and the emulator, which otherwise disagree on the runner.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/avdmanager" create avd --name ci --package "$IMAGE" --device pixel_6
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          # Start adb first: it makes the host's adb key, which the emulator copies in as it
+          # launches. Started after, the device can boot without it and refuse adb as unauthorized.
+          "$ADB" start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
+          booted() {
+            timeout 300 "$ADB" wait-for-device &&
+            timeout 600 bash -c "until [ \"\$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 5; done"
+          }
+          if ! booted; then
+            echo "::error::The emulator did not boot"
+            cat emulator.log
+            exit 1
+          fi
+      - name: Integration tests on the emulator
+        id: android_test
+        working-directory: example
+        timeout-minutes: 8
+        continue-on-error: true
+        run: flutter test integration_test -d emulator-5554
+      - name: Integration tests on the emulator, again
+        if: steps.android_test.outcome == 'failure'
+        working-directory: example
+        timeout-minutes: 10
+        run: flutter test integration_test -d emulator-5554 --verbose > test.log 2>&1 || { tail -150 test.log; exit 1; }
+      - name: Emulator and device logs
+        if: failure()
+        run: |
+          tail -50 emulator.log || true
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d 2>/dev/null | grep -E 'flutter|AndroidRuntime|pontive' | tail -80 || true
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Boot a simulator
+        run: |
+          # The runner's simulators change with its image: take the first available iPhone.
+          DEVICE=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          # Booting takes minutes on the runner: start it now, wait for it later.
+          xcrun simctl boot "$DEVICE"
+      - name: Build for the simulator
+        working-directory: example
+        timeout-minutes: 20
+        run: |
+          xcodebuild -version
+          flutter pub get
+          flutter build ios --simulator --debug
+          # No CocoaPods anywhere: the plugin, and pontive-swift with it, went through Swift Package Manager (D14).
+          test ! -e ios/Podfile && test ! -e ios/Pods
+      - name: Wait for the simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$DEVICE" -b
+      # A run passes in about two minutes, but the runner's simulator now and then hangs
+      # installing or launching the app: a hung run is stopped and tried once more, verbose.
+      - name: Integration tests on the simulator
+        id: ios_test
+        working-directory: example
+        timeout-minutes: 8
+        continue-on-error: true
+        run: flutter test integration_test -d "$DEVICE"
+      - name: Integration tests on the simulator, again
+        if: steps.ios_test.outcome == 'failure'
+        working-directory: example
+        timeout-minutes: 10
+        run: |
+          xcrun simctl shutdown "$DEVICE" || true
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          flutter test integration_test -d "$DEVICE" --verbose > test.log 2>&1 || { tail -150 test.log; exit 1; }
+          grep -E '✅|❌|tests? passed' test.log
