@@ -172,12 +172,14 @@ jobs:
           xcrun simctl boot "$DEVICE"
       - *flutter
       - *flutter-path
-      - name: Swift packages
+      - name: Xcode's build
+        # Xcode keeps the Swift packages it fetched and what it compiled in DerivedData: restored, the
+        # build compiles only what changed. Saved under each commit, restored from the latest.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-${{ hashFiles('ios/pontive_flutter/Package.swift') }}
-          restore-keys: swiftpm-
+          path: ~/Library/Developer/Xcode/DerivedData
+          key: xcode-${{ env.FLUTTER_VERSION }}-${{ github.sha }}
+          restore-keys: xcode-${{ env.FLUTTER_VERSION }}-
       - name: Build for the simulator
         working-directory: example
         timeout-minutes: 20
