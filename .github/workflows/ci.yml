@@ -1,8 +1,11 @@
 name: ci
 
-# The spike for pontive-spec 64 D14: the plugin's Package.swift takes
-# pontive-swift by URL, and the example's integration test calls it on an iOS
-# simulator. GitHub-owned actions only: Flutter is cloned at its stable tag.
+# The Dart side (format, analysis, unit tests, the generated channels up to
+# date, a publish dry run), then the plugin on each platform's device: the
+# example's integration tests on an Android emulator and an iOS simulator, and
+# the oldest Flutter the package allows. `check` is the one status the main
+# branch requires. GitHub-owned actions only: Flutter is cloned at its tag, and
+# the emulator is set up with the SDK's own tools.
 
 on:
   push:
@@ -15,11 +18,12 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.50.3
+  REDIRECT: com.pontive.pontiveflutterexample://auth
 
 jobs:
-  ios:
-    runs-on: macos-latest
-    timeout-minutes: 40
+  dart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,34 +32,153 @@ jobs:
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Toolchain
+      - run: flutter pub get
+      - name: Format
+        run: dart format --line-length 120 --set-exit-if-changed lib/src/configuration.dart lib/src/errors.dart lib/src/models.dart lib/src/pontive.dart lib/src/version.dart lib/pontive_flutter.dart test example/lib example/integration_test
+      - name: Analysis
+        run: flutter analyze --fatal-infos
+      - name: Unit tests
+        run: flutter test
+      - name: The channels are generated from pigeons/messages.dart
         run: |
-          flutter --version
-          xcodebuild -version
-          flutter config --list | grep -i swift || true
-      - name: Build for the iOS simulator
+          dart run pigeon --input pigeons/messages.dart
+          git diff --exit-code -- lib/src/messages.g.dart android ios
+      - name: Publish dry run
+        # Between releases the changelog has no entry for the version yet: release-please writes
+        # it in the release PR. Every other warning fails.
+        run: |
+          out=$(dart pub publish --dry-run 2>&1) || true
+          echo "$out"
+          echo "$out" | grep -q "^Package has 0 warnings" && exit 0
+          others=$(echo "$out" | grep '^\* ' | grep -v "CHANGELOG.md doesn't mention current version" || true)
+          [ -z "$others" ] || { echo "::error::$others"; exit 1; }
+
+  # The oldest Flutter the package says it supports: Swift Package Manager's default (D14).
+  oldest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flutter
+        run: |
+          version=$(sed -n 's/^  flutter: ">=\(.*\)"/\1/p' pubspec.yaml)
+          echo "Flutter $version"
+          git clone --depth 1 --branch "$version" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get
+      - run: flutter analyze lib test
+      - run: flutter test
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Build the example
         working-directory: example
-        timeout-minutes: 20
         run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           flutter pub get
-          flutter build ios --simulator --debug --verbose 2>&1 | tee build.log | grep -E 'pontive-swift|Resolv|Fetching|Swift Package|CocoaPods|error:|Built ' || true
-          test "${PIPESTATUS[0]}" = 0
-          # No CocoaPods anywhere: the plugin and the app went through Swift Package Manager.
-          test ! -e ios/Podfile && test ! -e ios/Pods
-      - name: Integration test on an iOS simulator
+          # The plugin repositories now and then fail a download: retry the build.
+          for attempt in 1 2 3; do flutter build apk --debug && break; [ $attempt = 3 ] && exit 1; sleep 20; done
+      - name: The redirect activity takes the app's scheme
+        run: python3 scripts/check-android-manifest.py "$REDIRECT"
+      - name: Start an emulator
+        run: |
+          # Let the runner use KVM.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          # One AVD folder for avdmanager and the emulator, which otherwise disagree on the runner.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$SDK/avdmanager" create avd --name ci --package "$IMAGE" --device pixel_6
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          # Start adb first: it makes the host's adb key, which the emulator copies in as it
+          # launches. Started after, the device can boot without it and refuse adb as unauthorized.
+          "$ADB" start-server
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -accel on > emulator.log 2>&1 &
+          booted() {
+            timeout 300 "$ADB" wait-for-device &&
+            timeout 600 bash -c "until [ \"\$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 5; done"
+          }
+          if ! booted; then
+            echo "::error::The emulator did not boot"
+            cat emulator.log
+            exit 1
+          fi
+      - name: Integration tests on the emulator
         working-directory: example
         timeout-minutes: 15
+        run: flutter test integration_test -d emulator-5554
+      - name: Emulator and device logs
+        if: failure()
         run: |
+          tail -50 emulator.log || true
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d 2>/dev/null | grep -E 'flutter|AndroidRuntime|pontive' | tail -80 || true
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Boot a simulator
+        run: |
+          # The runner's simulators change with its image: take the first available iPhone.
           DEVICE=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
           print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
                      for d in ds if d["name"].startswith("iPhone")))')
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          # Booting takes minutes on the runner: start it now, wait for it later.
           xcrun simctl boot "$DEVICE"
-          xcrun simctl bootstatus "$DEVICE" -b
-          flutter test integration_test -d "$DEVICE" --verbose 2>&1 | tail -60
-          test "${PIPESTATUS[0]}" = 0
-      - name: The build's log
-        if: failure()
+      - name: Build for the simulator
         working-directory: example
-        run: tail -150 build.log || true
+        timeout-minutes: 20
+        run: |
+          xcodebuild -version
+          flutter pub get
+          flutter build ios --simulator --debug
+          # No CocoaPods anywhere: the plugin, and pontive-swift with it, went through Swift Package Manager (D14).
+          test ! -e ios/Podfile && test ! -e ios/Pods
+      - name: Integration tests on the simulator
+        working-directory: example
+        timeout-minutes: 20
+        run: |
+          xcrun simctl bootstatus "$DEVICE" -b
+          flutter test integration_test -d "$DEVICE"
+
+  check:
+    if: always()
+    needs: [dart, oldest, android, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do test "$r" = success; done

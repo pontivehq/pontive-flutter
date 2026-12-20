@@ -1,60 +1,82 @@
 import 'package:material_ui/material_ui.dart';
-
-import 'dart:async';
-
-import 'package:flutter/services.dart';
 import 'package:pontive_flutter/pontive_flutter.dart';
 
-void main() {
-  runApp(const MyApp());
-}
+/// One Pontive for the whole app, from pontive.json:
+/// `flutter run --dart-define-from-file=pontive.json`.
+final pontive = Pontive.fromEnvironment();
 
-class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+void main() => runApp(
+  const MaterialApp(
+    home: Scaffold(body: SafeArea(child: Account())),
+  ),
+);
+
+/// Sign in, sign up, and show who is signed in.
+class Account extends StatefulWidget {
+  const Account({super.key});
 
   @override
-  State<MyApp> createState() => _MyAppState();
+  State<Account> createState() => _AccountState();
 }
 
-class _MyAppState extends State<MyApp> {
-  String _platformVersion = 'Unknown';
-  final _pontiveFlutterPlugin = PontiveFlutter();
+class _AccountState extends State<Account> {
+  String? failure;
 
-  @override
-  void initState() {
-    super.initState();
-    initPlatformState();
-  }
-
-  // Platform messages are asynchronous, so we initialize in an async method.
-  Future<void> initPlatformState() async {
-    String platformVersion;
-    // Platform messages may fail, so we use a try/catch PlatformException.
-    // We also handle the message potentially returning null.
+  // Opens the sign-in or sign-out page in the browser.
+  Future<void> run(Future<void> Function() action) async {
+    setState(() => failure = null);
     try {
-      platformVersion =
-          await _pontiveFlutterPlugin.getPlatformVersion() ??
-          'Unknown platform version';
-    } on PlatformException {
-      platformVersion = 'Failed to get platform version.';
+      await action();
+    } on UserCancelledException {
+      // The user closed the page: nothing to say.
+    } on PontiveException catch (e) {
+      setState(() => failure = e.message);
     }
-
-    // If the widget was removed from the tree while the asynchronous platform
-    // message was in flight, we want to discard the reply rather than calling
-    // setState to update our non-existent appearance.
-    if (!mounted) return;
-
-    setState(() {
-      _platformVersion = platformVersion;
-    });
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      home: Scaffold(
-        appBar: AppBar(title: const Text('Plugin example app')),
-        body: Center(child: Text('Running on: $_platformVersion\n')),
+    // The signed-in user, kept up to date: after a sign-in, a sign-out, or a
+    // session that ended on the server.
+    return StreamBuilder<AuthState>(
+      stream: pontive.state,
+      initialData: pontive.currentState,
+      builder: (context, snapshot) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 16,
+            children: [
+              switch (snapshot.data!) {
+                AuthLoading() => const CircularProgressIndicator(),
+                SignedIn(:final user) => Column(
+                  spacing: 16,
+                  children: [
+                    Text('Signed in as ${user.email ?? user.id}'),
+                    FilledButton(onPressed: () => run(pontive.signOut), child: const Text('Sign out')),
+                  ],
+                ),
+                SignedOut() => Column(
+                  spacing: 16,
+                  children: [
+                    FilledButton(onPressed: () => run(pontive.signIn), child: const Text('Sign in')),
+                    OutlinedButton(
+                      onPressed: () => run(() => pontive.signIn(const SignInOptions(prompt: 'create'))),
+                      child: const Text('Sign up'),
+                    ),
+                  ],
+                ),
+              },
+              if (failure != null)
+                Text(
+                  failure!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -1,23 +1,27 @@
 name: pontive_flutter
 description: "Pontive sign-in for Flutter apps: the hosted sign-in page in the system browser, over the Pontive Swift and Android SDKs."
-version: 0.0.1
-homepage:
+version: 0.1.0 # x-release-please-version
+homepage: https://pontive.com/docs/quickstart/flutter
+repository: https://github.com/pontivehq/pontive-flutter
+issue_tracker: https://github.com/pontivehq/pontive-flutter/issues
+topics: [authentication, oauth, openid-connect, sign-in, pontive]
 
 environment:
-  sdk: ^3.14.3
-  flutter: '>=3.3.0'
+  # Swift Package Manager is Flutter's default from 3.44, and the plugin's iOS
+  # side is a Swift package only (pontive-spec 64 D14).
+  sdk: ">=3.12.0 <4.0.0"
+  flutter: ">=3.44.0"
 
 dependencies:
   flutter:
     sdk: flutter
   meta: ^1.19.0
-  plugin_platform_interface: ^2.0.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-  pigeon: ^29.0.1
+  pigeon: ^31.1.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -37,7 +41,7 @@ flutter:
   plugin:
     platforms:
       android:
-        package: com.pontive.pontive_flutter
+        package: com.pontive.flutter
         pluginClass: PontiveFlutterPlugin
       ios:
         pluginClass: PontiveFlutterPlugin

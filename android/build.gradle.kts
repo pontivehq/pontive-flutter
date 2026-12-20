@@ -1,5 +1,5 @@
-group = "com.pontive.pontive_flutter"
-version = "1.0-SNAPSHOT"
+group = "com.pontive.flutter"
+version = "0.1.0" // x-release-please-version
 
 buildscript {
     val kotlinVersion = "2.4.20"
@@ -26,9 +26,10 @@ plugins {
 }
 
 android {
-    namespace = "com.pontive.pontive_flutter"
+    namespace = "com.pontive.flutter"
 
-    compileSdk = 36
+    // pontive-android is built against API 37.
+    compileSdk = 37
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -45,7 +46,8 @@ android {
     }
 
     defaultConfig {
-        minSdk = 24
+        // pontive-android runs on Android 8.0 (API 26) and later.
+        minSdk = 26
     }
 
     testOptions {
@@ -72,5 +74,7 @@ kotlin {
 }
 
 dependencies {
+    // pontive-spec 64 D15: the plugin is a thin layer over the Android SDK.
+    implementation("com.pontive.android:pontive:0.1.0")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
 }

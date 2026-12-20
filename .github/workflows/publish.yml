@@ -1,0 +1,49 @@
+name: publish
+
+# Publishes a release tag to pub.dev with GitHub's OIDC token, as pub.dev's
+# automated publishing takes it (https://dart.dev/tools/pub/automated-publishing),
+# without third-party actions: the org allows GitHub-owned actions only. pub.dev
+# accepts the token only from a tag push matching the package's tag pattern
+# (v{{version}}) and from the `pub-dev` environment, which waits for a reviewer.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.3
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: pub-dev
+      url: https://pub.dev/packages/pontive_flutter
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: The tag is the package's version
+        run: |
+          version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::pubspec.yaml says $version, the tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: Sign in to pub.dev with GitHub's OIDC token
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://pub.dev" | jq -r .value)
+          echo "::add-mask::$token"
+          echo "PUB_TOKEN=$token" >> "$GITHUB_ENV"
+      - run: dart pub token add https://pub.dev --env-var PUB_TOKEN
+      - run: flutter pub get
+      - run: dart pub publish --dry-run
+      - run: dart pub publish --force

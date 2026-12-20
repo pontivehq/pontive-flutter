@@ -1,3 +1,23 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="com.pontive.pontive_flutter">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!--
+          The redirect, <scheme>://auth (pontive-spec 64 D13). A Flutter app signs in on its iOS bundle ID,
+          lowercased, on both platforms: its Android package name may hold an underscore, which a scheme
+          can't. The app sets the scheme in android/app/build.gradle.kts:
+              manifestPlaceholders["pontiveRedirectScheme"] = "com.example.myapp"
+          This adds an intent filter to pontive-android's redirect activity.
+        -->
+        <activity
+            android:name="com.pontive.android.RedirectActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="auth"
+                    android:scheme="${pontiveRedirectScheme}" />
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>
