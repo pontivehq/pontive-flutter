@@ -1,5 +1,5 @@
 group = "com.pontive.flutter"
-version = "0.1.0" // x-release-please-version
+version = "0.1.1" // x-release-please-version
 
 buildscript {
     val kotlinVersion = "2.4.20"
