@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/pontivehq/pontive-flutter/compare/v0.1.0...v0.1.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* build in apps on Flutter's default compileSdk 36 ([8550a45](https://github.com/pontivehq/pontive-flutter/commit/8550a45c724022bfdb631fc4939c0dbe65e1fb07))
+* report a configuration that failed instead of loading in silence ([70047b7](https://github.com/pontivehq/pontive-flutter/commit/70047b7b70474d3e0a1693750ba439f6546aaf38))
+
 ## 0.1.0 (2026-12-20)
 
 
